@@ -1,0 +1,46 @@
+---
+# CyberMyth OS Calamares branding -- Microsoft Surface Pro 12 (arm64).
+#
+# Replaces calamares-settings-debian's "debian" component. settings.conf in
+# this tree selects it with "branding: cybermyth"; Debian's own branding
+# directory is left in place but unused, so an upgrade of
+# calamares-settings-debian cannot quietly revert the installer to Debian
+# artwork. Images are the SP12 image's own assets, installed from
+# work/branding/ by build-cybermyth-desktop.sh.
+componentName:   cybermyth
+welcomeStyleCalamares: true
+welcomeExpandingLogo: true
+windowExpanding: normal
+windowSize: 800px,580px
+windowPlacement: center
+strings:
+    productName:         CyberMyth OS
+    shortProductName:    CyberMyth
+    version:             1.0
+    shortVersion:        1.0
+    versionedName:       CyberMyth OS 1.0
+    shortVersionedName:  CyberMyth 1.0
+    bootloaderEntryName: CyberMyth
+    productUrl:          https://cybermyth.dev
+    supportUrl:          https://cybermyth.dev
+    knownIssuesUrl:      https://cybermyth.dev
+    releaseNotesUrl:     https://cybermyth.dev
+    donateUrl:           https://cybermyth.dev
+sidebar: widget
+navigation: widget
+# Flattened onto #0a0d10. The transparent originals stay in work/branding for
+# contexts where the background genuinely varies; here the artwork is light on
+# transparency, so on Calamares' light content area it would wash out.
+images:
+    productLogo:         "cm-logo-256-flat.png"
+    productIcon:         "cm-logo-256-flat.png"
+    productWelcome:      "cm-logo-text-256-flat.png"
+slideshow:               "show.qml"
+style:
+   # Calamares 3.3 honours only these four keys -- there is no key for the main
+   # content area (verified against libcalamaresui.so.3.3).
+   SidebarBackground:    "#0a0d10"
+   SidebarText:          "#c8d6da"
+   SidebarTextCurrent:   "#0a0d10"
+   SidebarBackgroundCurrent: "#54FFFF"
+slideshowAPI: 2

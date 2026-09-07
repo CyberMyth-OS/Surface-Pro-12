@@ -1,0 +1,111 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Toshith Yadav
+#
+# Target cleanup for CyberMyth OS. Run by Calamares as shellprocess@cleanup,
+# INSIDE the target chroot, after the users and fstab modules.
+#
+# Everything here is something the installed system needs that no stock
+# Calamares module covers. It adds nothing beyond that.
+
+set -eu
+say() { printf '%s\n' "$*"; }
+
+# ------------------------------------------------------------- live account
+# unpackfs copies the whole live system, including its "cybermyth" account.
+# The Calamares users module created the real account but does not know to
+# remove the live one. If the owner named their account "cybermyth" then the
+# account found here IS theirs, and NEWUSER is empty -- nothing is removed.
+NEWUSER=$(awk -F: '$3 >= 1000 && $3 < 65534 && $1 != "cybermyth" { print $1; exit }' /etc/passwd)
+
+if [ -n "${NEWUSER:-}" ] && id cybermyth >/dev/null 2>&1; then
+    deluser --remove-home cybermyth >/dev/null 2>&1 || true
+    say "removed the live 'cybermyth' account"
+fi
+passwd -l root >/dev/null 2>&1 || true
+
+# ------------------------------------------------------------ account avatar
+# The live image sets this for the "cybermyth" account only, so an account
+# created by the installer would otherwise fall back to the stock Debian icon.
+if [ -n "${NEWUSER:-}" ] && [ -f /usr/share/pixmaps/cybermyth.png ]; then
+    install -D -m 0644 /usr/share/pixmaps/cybermyth.png \
+        "/var/lib/AccountsService/icons/$NEWUSER"
+    mkdir -p /var/lib/AccountsService/users
+    cat > "/var/lib/AccountsService/users/$NEWUSER" <<AS
+[User]
+Session=
+Icon=/var/lib/AccountsService/icons/$NEWUSER
+SystemAccount=false
+AS
+    rm -f /var/lib/AccountsService/icons/cybermyth \
+          /var/lib/AccountsService/users/cybermyth
+    say "account avatar installed for $NEWUSER"
+fi
+
+# ------------------------------------------------------------ fstab: root only
+# The installed system gets an fstab containing the root filesystem and nothing
+# else, deliberately leaving the ESP unmounted at runtime -- it is a 260 MB
+# partition shared with Windows and the installed system has no reason to hold
+# it open. The Calamares fstab module always writes an entry for it.
+#
+# NOTE: a future cybermyth-boot package that regenerates BOOTAA64.EFI on kernel
+# upgrades will need the ESP mounted; it must mount it itself.
+if grep -q '[[:space:]]/boot/efi[[:space:]]' /etc/fstab; then
+    sed -i '/[[:space:]]\/boot\/efi[[:space:]]/d' /etc/fstab
+    say "removed the /boot/efi entry from /etc/fstab"
+fi
+
+# ------------------------------------------- undo the live session's shortcuts
+# The live image autologins and grants passwordless sudo and pkexec because it
+# exists only to run this installer. None of it may survive onto the installed
+# system: the sudoers drop-in would be passwordless root for the account
+# created above, and the polkit rule a passwordless pkexec path.
+rm -f /etc/sudoers.d/cybermyth-live
+rm -f /etc/polkit-1/rules.d/49-cybermyth-calamares.rules
+if [ -f /etc/gdm3/daemon.conf ]; then
+    cat > /etc/gdm3/daemon.conf <<'GDMCONF'
+[daemon]
+AutomaticLoginEnable = false
+
+[security]
+
+[xdmcp]
+
+[chooser]
+
+[debug]
+GDMCONF
+    chmod 0644 /etc/gdm3/daemon.conf
+fi
+say "live autologin, passwordless sudo and pkexec removed"
+
+# ------------------------------------------------------- dash favourites
+# The live image pins the installer first and Anonymity-CLI second. On the
+# installed system the installer is gone, so drop its entry and Anonymity-CLI
+# becomes the first icon. GNOME would skip the dangling entry anyway, but the
+# default should say what it means rather than rely on that.
+OVERRIDE=/usr/share/glib-2.0/schemas/99_cybermyth.gschema.override
+if [ -f "$OVERRIDE" ] && grep -q "cybermyth-calamares.desktop" "$OVERRIDE"; then
+    sed -i "s/'cybermyth-calamares\.desktop', //" "$OVERRIDE"
+    glib-compile-schemas /usr/share/glib-2.0/schemas >/dev/null 2>&1 || true
+    say "dash favourites: Anonymity-CLI is now first"
+fi
+
+# --------------------------------------------------------- drop the installers
+# The installed system must not carry the installer. Calamares itself is purged
+# by the packages module; these are plain files installed by
+# build-cybermyth-desktop.sh and are not owned by any package.
+rm -f /usr/local/sbin/cybermyth-install
+rm -f /usr/share/applications/cybermyth-install.desktop
+rm -f /usr/share/applications/cybermyth-calamares.desktop
+rm -f /etc/skel/Desktop/cybermyth-install.desktop
+rm -f /etc/skel/Desktop/cybermyth-calamares.desktop
+rm -f /home/*/Desktop/cybermyth-install.desktop
+rm -f /home/*/Desktop/cybermyth-calamares.desktop
+say "installer removed from the installed system"
+
+# Finally the two Calamares helpers themselves. exec is deliberate: this script
+# is one of the files being deleted, and replacing the shell with rm means the
+# interpreter is no longer reading from a file that is about to vanish.
+# rm -f exits 0, which becomes this job's exit status.
+exec rm -f /usr/sbin/cybermyth-bootloader /usr/sbin/cybermyth-cleanup

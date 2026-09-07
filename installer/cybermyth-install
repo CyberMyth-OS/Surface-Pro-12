@@ -1,0 +1,408 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Toshith Yadav
+# CyberMyth OS installer -- interactive, terminal based.
+#
+# DESIGN RULES (deliberate, do not relax):
+#   * It NEVER partitions, formats, or resizes anything. You create the ext4
+#     partition yourself; the installer only writes into it.
+#   * It NEVER formats the ESP. It adds ONE file: /EFI/cybermyth/BOOTAA64.EFI.
+#     The kernel/initrd/DTB stay on the Linux partition (GRUB reads ext4), so a
+#     260 MB OEM ESP shared with Windows is never filled up.
+#   * It NEVER touches /EFI/Microsoft (Windows), /EFI/BOOT (the removable-media
+#     fallback, which on this tablet holds Windows Boot Manager), or /sp12.
+#   * It replaces nothing. It only adds its own file.
+#   * Every destructive step needs an exact typed confirmation.
+#
+# If any check fails it stops. It is designed to abort rather than guess.
+
+set -uo pipefail
+
+RED=$'\e[31m'; GRN=$'\e[32m'; YEL=$'\e[33m'; CYN=$'\e[36m'; BLD=$'\e[1m'; RST=$'\e[0m'
+
+say()  { printf '%s\n' "$*"; }
+head1() { printf '\n%s%s== %s ==%s\n' "$BLD" "$CYN" "$*" "$RST"; }
+warn() { printf '%s! %s%s\n' "$YEL" "$*" "$RST"; }
+err()  { printf '%s%sERROR: %s%s\n' "$BLD" "$RED" "$*" "$RST" >&2; }
+ok()   { printf '%s  OK  %s %s\n' "$GRN" "$RST" "$*"; }
+die()  { err "$*"; exit 1; }
+
+confirm() {  # confirm <expected-word> <prompt>
+    local expect=$1 prompt=$2 reply
+    printf '%s%s%s\n' "$BLD" "$prompt" "$RST"
+    printf 'Type exactly %s%s%s to continue (anything else aborts): ' "$BLD" "$expect" "$RST"
+    read -r reply
+    [ "$reply" = "$expect" ] || die "confirmation did not match -- nothing was changed"
+}
+
+[ "$(id -u)" -eq 0 ] || die "run with sudo: sudo cybermyth-install"
+
+TARGET_MNT=/run/cybermyth-install/root
+ESP_MNT=/run/cybermyth-install/esp
+ESP_TOUCHED=0
+
+cleanup() {
+    umount "$ESP_MNT" 2>/dev/null
+    umount "$TARGET_MNT/boot/efi" 2>/dev/null
+    for d in dev/pts dev proc sys; do umount -l "$TARGET_MNT/$d" 2>/dev/null; done
+    umount "$TARGET_MNT" 2>/dev/null
+}
+trap cleanup EXIT HUP INT TERM
+
+clear
+cat <<BANNER
+${BLD}${CYN}
+   CyberMyth OS  --  installer
+${RST}
+This installs CyberMyth OS onto a partition that ${BLD}you${RST} have already
+created and formatted as ext4.
+
+${BLD}It will not partition or format any disk.${RST}
+${BLD}It will not modify Windows or an existing Surface Pro 12 install.${RST}
+
+BANNER
+
+# ---------------------------------------------------------------- disk survey
+head1 "Disks and partitions"
+lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINTS,MODEL
+say ""
+warn "Before continuing, create an ${BLD}ext4${RST}${YEL} partition for / using GParted"
+warn "or another partition tool, then come back here."
+say ""
+say "Windows partitions are shown as ${BLD}ntfs${RST}. Never select one."
+say ""
+
+# ---------------------------------------------------------------- pick target
+head1 "Target partition"
+printf 'Enter the ext4 partition to install to (e.g. /dev/sda1): '
+read -r TARGET
+[ -n "$TARGET" ] || die "no partition given"
+
+# --- validation: every one of these refuses rather than guesses --------------
+[ -b "$TARGET" ] || die "$TARGET is not a block device"
+
+TNAME=${TARGET#/dev/}
+[ -f "/sys/class/block/$TNAME/partition" ] \
+    || die "$TARGET is a whole disk, not a partition. Create a partition first."
+
+FSTYPE=$(blkid -s TYPE -o value "$TARGET" 2>/dev/null)
+[ -n "$FSTYPE" ] || die "$TARGET has no filesystem. Format it as ext4 first."
+
+case "$FSTYPE" in
+    ext4) ;;
+    ntfs|exfat) die "$TARGET is $FSTYPE -- that is a Windows filesystem. REFUSED." ;;
+    vfat)       die "$TARGET is vfat -- that may be the EFI partition. REFUSED." ;;
+    crypto_LUKS|swap) die "$TARGET is $FSTYPE. REFUSED." ;;
+    *)          die "$TARGET is $FSTYPE, expected ext4. REFUSED." ;;
+esac
+
+# NOTE: blkid only reports PART_ENTRY_TYPE in probe mode (-p); plain blkid
+# returns nothing, which silently disabled this check. lsblk reports it directly.
+ESP_GUID=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+PARTTYPE=$(lsblk -no PARTTYPE "$TARGET" 2>/dev/null | tr -d ' ')
+[ "$PARTTYPE" = "$ESP_GUID" ] \
+    && die "$TARGET is an EFI System Partition. REFUSED."
+
+# never the running system, never the disk we booted from
+LIVE_SRC=$(findmnt -no SOURCE / 2>/dev/null)
+[ "$TARGET" = "$LIVE_SRC" ] && die "$TARGET is the running root filesystem. REFUSED."
+TDISK=/dev/$(lsblk -no PKNAME "$TARGET" 2>/dev/null)
+LDISK=/dev/$(lsblk -no PKNAME "$LIVE_SRC" 2>/dev/null)
+[ "$TDISK" = "$LDISK" ] && die "$TARGET is on $TDISK, the disk you booted from. REFUSED."
+
+if findmnt -no TARGET "$TARGET" >/dev/null 2>&1; then
+    die "$TARGET is currently mounted at $(findmnt -no TARGET "$TARGET"). Unmount it first."
+fi
+
+TSIZE=$(lsblk -dno SIZE "$TARGET")
+ok "$TARGET  ext4  $TSIZE  on disk $TDISK"
+
+head1 "This partition will be ERASED"
+lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS "$TARGET"
+say ""
+say "Everything currently on ${BLD}$TARGET${RST} will be destroyed."
+say "Nothing else on $TDISK will be touched."
+confirm "ERASE-$TNAME" "Confirm you want to install onto $TARGET:"
+
+# ------------------------------------------------------------------- account
+head1 "User account"
+while :; do
+    printf 'Username: '; read -r NEWUSER
+    printf '%s' "$NEWUSER" | grep -Eq '^[a-z_][a-z0-9_-]{0,31}$' && break
+    warn "invalid username (lowercase letters, digits, - and _)"
+done
+while :; do
+    printf 'Password: '; read -rs PASS1; echo
+    printf 'Repeat:   '; read -rs PASS2; echo
+    [ -n "$PASS1" ] && [ "$PASS1" = "$PASS2" ] && break
+    warn "passwords empty or did not match"
+done
+printf 'Hostname [cybermyth]: '; read -r NEWHOST
+NEWHOST=${NEWHOST:-cybermyth}
+
+# ------------------------------------------------------------------- copy
+head1 "Installing system files"
+mkdir -p "$TARGET_MNT"
+mount "$TARGET" "$TARGET_MNT" || die "could not mount $TARGET"
+
+# Wipe only the chosen partition's contents (it is ours now).
+find "$TARGET_MNT" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null
+
+say "Copying root filesystem (this takes a few minutes)..."
+rsync -aHAXx --info=progress2 \
+    --exclude=/proc/* --exclude=/sys/* --exclude=/dev/* --exclude=/run/* \
+    --exclude=/tmp/* --exclude=/mnt/* --exclude=/media/* \
+    --exclude=/lost+found \
+    --exclude=/var/log/* \
+    / "$TARGET_MNT/" || die "copy failed"
+
+for d in proc sys dev run tmp mnt media boot/efi; do mkdir -p "$TARGET_MNT/$d"; done
+chmod 1777 "$TARGET_MNT/tmp"
+ok "files copied"
+
+ROOT_UUID=$(blkid -s UUID -o value "$TARGET")
+[ -n "$ROOT_UUID" ] || die "could not read UUID of $TARGET"
+
+# ------------------------------------------------------------------- configure
+head1 "Configuring the installed system"
+cat > "$TARGET_MNT/etc/fstab" <<FSTAB
+UUID=$ROOT_UUID	/	ext4	defaults,noatime	0 1
+FSTAB
+echo "$NEWHOST" > "$TARGET_MNT/etc/hostname"
+cat > "$TARGET_MNT/etc/hosts" <<HOSTS
+127.0.0.1	localhost
+127.0.1.1	$NEWHOST
+HOSTS
+
+mount --bind /dev "$TARGET_MNT/dev"
+mount --bind /dev/pts "$TARGET_MNT/dev/pts"
+mount -t proc proc "$TARGET_MNT/proc"
+mount -t sysfs sysfs "$TARGET_MNT/sys"
+
+# The account is created in the installed system, so anything the live image
+# used (name, password, autologin) is irrelevant here.
+chroot "$TARGET_MNT" /bin/bash -eu <<CHROOT
+export DEBIAN_FRONTEND=noninteractive
+# remove the live account if it is not the one being created
+if id cybermyth >/dev/null 2>&1 && [ "cybermyth" != "$NEWUSER" ]; then
+    deluser --remove-home cybermyth >/dev/null 2>&1 || true
+fi
+if ! id "$NEWUSER" >/dev/null 2>&1; then
+    useradd -m -s /bin/bash -G sudo,audio,video,netdev,plugdev,dialout "$NEWUSER"
+fi
+echo "$NEWUSER:$PASS1" | chpasswd
+passwd -l root >/dev/null 2>&1 || true
+
+# Account avatar. The live image set this for the "cybermyth" account only, so
+# an account created here previously fell back to the stock (Debian) icon.
+if [ -f /usr/share/pixmaps/cybermyth.png ]; then
+    install -D -m 0644 /usr/share/pixmaps/cybermyth.png \
+        "/var/lib/AccountsService/icons/$NEWUSER"
+    mkdir -p /var/lib/AccountsService/users
+    cat > "/var/lib/AccountsService/users/$NEWUSER" <<AS
+[User]
+Session=
+Icon=/var/lib/AccountsService/icons/$NEWUSER
+SystemAccount=false
+AS
+    # drop the live account's leftovers if it is not the account we created
+    if [ "cybermyth" != "$NEWUSER" ]; then
+        rm -f /var/lib/AccountsService/icons/cybermyth \
+              /var/lib/AccountsService/users/cybermyth
+    fi
+fi
+
+# the installed system must not carry the installer
+rm -f /usr/local/sbin/cybermyth-install
+rm -f /usr/share/applications/cybermyth-install.desktop
+rm -f /etc/skel/Desktop/cybermyth-install.desktop
+rm -f /home/*/Desktop/cybermyth-install.desktop
+
+update-initramfs -u -k "\$(ls /lib/modules | head -1)" >/dev/null 2>&1 || true
+CHROOT
+unset PASS1 PASS2
+ok "system configured for user $NEWUSER"
+
+KREL=$(ls "$TARGET_MNT/lib/modules" | head -1)
+[ -n "$KREL" ] || die "no kernel found in the installed system"
+
+# ------------------------------------------------------------------- ESP
+head1 "Boot configuration"
+say "This tablet's firmware cannot create EFI boot entries, so the bootloader"
+say "must live on the EFI System Partition as a file."
+say ""
+
+# Find the ESP on the SAME disk as the target. Primary match is the partition
+# type GUID via lsblk; fall back to any vfat partition that actually contains an
+# /EFI directory, since some firmware images set an unexpected type GUID.
+ESP=""
+while read -r p t; do
+    [ -n "$p" ] || continue
+    [ "$t" = "$ESP_GUID" ] && ESP="/dev/$p" && break
+done < <(lsblk -lno NAME,PARTTYPE "$TDISK" | tail -n +2)
+
+if [ -z "$ESP" ]; then
+    printf 'No partition on %s has the EFI type GUID. Checking for a vfat /EFI...\n' "$TDISK"
+    mkdir -p "$ESP_MNT"
+    while read -r p f; do
+        [ "$f" = "vfat" ] || continue
+        if mount -o ro "/dev/$p" "$ESP_MNT" 2>/dev/null; then
+            [ -d "$ESP_MNT/EFI" ] && ESP="/dev/$p"
+            umount "$ESP_MNT" 2>/dev/null
+            [ -n "$ESP" ] && break
+        fi
+    done < <(lsblk -lno NAME,FSTYPE "$TDISK" | tail -n +2)
+fi
+
+if [ -z "$ESP" ]; then
+    printf '\nPartitions on %s:\n' "$TDISK"
+    lsblk -o NAME,SIZE,FSTYPE,PARTTYPE,LABEL "$TDISK"
+    die "no EFI System Partition found on $TDISK (listed above)"
+fi
+say "Found EFI System Partition: ${BLD}$ESP${RST}"
+
+mkdir -p "$ESP_MNT"
+mount -o rw "$ESP" "$ESP_MNT" || die "could not mount $ESP"
+
+say ""
+say "${BLD}Current contents of the EFI partition:${RST}"
+ls -la "$ESP_MNT/EFI" 2>/dev/null | sed 's/^/    /'
+say ""
+
+# Refuse to go near anything that is not ours.
+# The ESP is vfat and therefore case-insensitive, so test once, not per spelling.
+if [ -d "$ESP_MNT/EFI/Microsoft" ]; then
+    ok "Windows bootloader present at /EFI/Microsoft -- it will NOT be touched"
+fi
+[ -d "$ESP_MNT/sp12" ] && ok "existing /sp12 payload present -- it will NOT be touched"
+
+say ""
+say "CyberMyth will write ONLY this ONE new file (about 10 MB):"
+say "    ${BLD}/EFI/cybermyth/BOOTAA64.EFI${RST}"
+say ""
+say "The kernel and initramfs stay on $TARGET at /boot -- they are NOT"
+say "copied to the EFI partition, which is small and shared with Windows."
+say ""
+confirm "WRITE-BOOT" "Confirm writing the CyberMyth bootloader to $ESP:"
+
+ESP_TOUCHED=1
+mkdir -p "$ESP_MNT/EFI/cybermyth"
+
+# The kernel, initrd and DTB stay on the Linux partition and GRUB reads them
+# with its ext2 driver (which handles ext4). Only the ~10 MB loader goes on the
+# ESP. A typical OEM ESP is 260 MB and already holds Windows, so an 87 MB kernel
+# plus a 90 MB initrd simply does not fit -- the earlier version copied them
+# there, silently ran out of space, and produced an entry pointing at files that
+# were never written.
+[ -f "$TARGET_MNT/boot/vmlinuz-$KREL" ]   || die "missing /boot/vmlinuz-$KREL in the installed system"
+[ -f "$TARGET_MNT/boot/initrd.img-$KREL" ] || die "missing /boot/initrd.img-$KREL in the installed system"
+[ -f "$TARGET_MNT/boot/dtb-$KREL" ]        || die "missing /boot/dtb-$KREL in the installed system"
+
+# Refuse rather than half-write if the ESP cannot hold the loader.
+ESP_FREE_KB=$(df -Pk "$ESP_MNT" | awk 'NR==2 {print $4}')
+NEED_KB=20480   # 20 MB: loader plus headroom
+if [ "${ESP_FREE_KB:-0}" -lt "$NEED_KB" ]; then
+    df -h "$ESP_MNT" | sed 's/^/    /'
+    die "not enough free space on the EFI partition (need ~20 MB, have ${ESP_FREE_KB} KB).
+Free some space there, or remove a previous /cybermyth directory from it."
+fi
+ok "EFI partition free space: $(( ESP_FREE_KB / 1024 )) MB (need ~20 MB)"
+
+# Remove a payload directory left by an older version of this installer.
+if [ -d "$ESP_MNT/cybermyth" ]; then
+    rm -rf "$ESP_MNT/cybermyth"
+    ok "removed stale /cybermyth payload from the EFI partition"
+fi
+
+LOADER_CFG=$(mktemp)
+cat > "$LOADER_CFG" <<CFG
+insmod part_gpt
+insmod ext2
+insmod search_fs_uuid
+search --no-floppy --fs-uuid --set=root $ROOT_UUID
+linux /boot/vmlinuz-$KREL root=UUID=$ROOT_UUID ro clk_ignore_unused pd_ignore_unused cma=128M efi=noruntime quiet splash console=tty0 stubble.dtb_override=true
+initrd /boot/initrd.img-$KREL
+devicetree /boot/dtb-$KREL
+boot
+CFG
+
+# Do not hide grub's stderr: without /usr/lib/grub/arm64-efi it fails with a
+# clear message, and swallowing it turns a missing package into a mystery.
+command -v grub-mkstandalone >/dev/null 2>&1 \
+    || die "grub-mkstandalone is missing. Install it with:
+    sudo apt install -y grub-efi-arm64-bin grub-common"
+[ -d /usr/lib/grub/arm64-efi ] \
+    || die "ARM64 GRUB modules are missing (/usr/lib/grub/arm64-efi). Install them with:
+    sudo apt install -y grub-efi-arm64-bin
+Nothing has been written to the EFI partition."
+
+# ext2 + search_fs_uuid are what let the loader read the kernel off ext4.
+grub-mkstandalone --format=arm64-efi \
+    --modules='part_gpt ext2 fat search search_fs_uuid linux' \
+    --output="$ESP_MNT/EFI/cybermyth/BOOTAA64.EFI" \
+    "boot/grub/grub.cfg=$LOADER_CFG" \
+    || die "could not build the bootloader (see the error above)"
+rm -f "$LOADER_CFG"
+
+sync
+# Verify what actually landed instead of assuming the write worked.
+[ -s "$ESP_MNT/EFI/cybermyth/BOOTAA64.EFI" ] \
+    || die "the bootloader was not written to the EFI partition (out of space?)"
+ok "bootloader written: /EFI/cybermyth/BOOTAA64.EFI ($(stat -c %s "$ESP_MNT/EFI/cybermyth/BOOTAA64.EFI") bytes)"
+ok "kernel stays on $TARGET at /boot -- nothing else added to the EFI partition"
+
+# ------------------------------------------------- how to make it bootable
+head1 "Final step -- run these in Windows"
+say "The bootloader is installed, but the firmware still has to be told about"
+say "it. This tablet cannot create EFI boot entries from Linux, and overwriting"
+say "the removable-media fallback (/EFI/BOOT/BOOTAA64.EFI) would replace"
+say "${BLD}Windows Boot Manager${RST} -- so that is deliberately not done here."
+say ""
+say "Boot into Windows, open ${BLD}Command Prompt as Administrator${RST}"
+say "(cmd, ${BLD}not${RST} PowerShell -- PowerShell mangles the braces), and run:"
+say ""
+say "${YEL}  1. Suspend BitLocker for the next two boots, or changing the boot${RST}"
+say "${YEL}     configuration will send you to BitLocker recovery:${RST}"
+say ""
+say "${BLD}       manage-bde -protectors -disable C: -rebootcount 2${RST}"
+say ""
+say "${YEL}  2. Create the boot entry:${RST}"
+say ""
+say "${BLD}       bcdedit /copy {bootmgr} /d \"CyberMyth OS\"${RST}"
+say ""
+say "     It prints a GUID such as {a1b2c3d4-...}. Use that exact string,"
+say "     braces included, in both commands below."
+say ""
+say "${BLD}       bcdedit /set {GUID} path \\EFI\\cybermyth\\BOOTAA64.EFI${RST}"
+say "${BLD}       bcdedit /set {fwbootmgr} displayorder {GUID} /addlast${RST}"
+say ""
+say "     Note the ${BLD}leading backslash${RST} on the path -- without it the"
+say "     firmware cannot resolve the file and drops to its settings screen."
+say ""
+say "${YEL}  3. Check it before rebooting:${RST}"
+say ""
+say "${BLD}       bcdedit /enum {GUID}${RST}"
+say ""
+say "     'path' must read \\EFI\\cybermyth\\BOOTAA64.EFI"
+say ""
+say "To remove it again:  ${BLD}bcdedit /delete {GUID}${RST}"
+say ""
+say "Windows' own boot entry and /EFI/BOOT are left untouched by all of this."
+say ""
+
+# ------------------------------------------------------------------- done
+sync
+head1 "Done"
+ok "CyberMyth OS installed to $TARGET"
+say "    user:     $NEWUSER"
+say "    hostname: $NEWHOST"
+say "    kernel:   $KREL"
+say "    ESP:      $ESP  (/EFI/cybermyth/BOOTAA64.EFI only)"
+say "    kernel:   on $TARGET at /boot (read by GRUB over ext4)"
+say ""
+say "Windows and any existing /sp12 payload were not modified."
+say ""
+say "Until the Windows boot entry is created, you can boot this install by"
+say "starting the CyberMyth USB (Volume Down + Power) -- its loader finds and"
+say "boots the system on the internal disk."
+say ""

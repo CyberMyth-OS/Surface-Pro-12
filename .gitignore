@@ -1,0 +1,49 @@
+# CyberMyth OS build system
+#
+# Two exceptions are kept because build reads them directly
+# and they are small and redistributable -- the
+# AudioReach topology binary and the ARM64 GRUB modules.
+
+# --- Proprietary firmware ---------------------
+# Qualcomm/Microsoft Surface Pro 12 blobs (ADSP, CDSP, GPU, sensor DSP).
+# Extracted from the device, shipped with no licence granting redistribution.
+# Every builder fetches them: work/firmware/fetch-surface-firmware.sh
+firmware/qcom/
+
+# --- Build outputs -----------------------------------------------------------
+# NOTE: negated for grub-arm64 below -- GRUB's core file is named kernel.img
+# and is a required module
+*.img
+*.img.zst
+*.sha256
+*.state
+*.log
+
+# --- Mount points and scratch ------------------------------------------------
+.mnt/
+.mnt-desktop/
+.mnt*/
+
+# --- Fetched or generated trees ----------------------------------------------
+audioreach-topology/
+bdenc/
+
+# The .deb the ARM64 GRUB modules were extracted from; the modules themselves
+# build-cybermyth-desktop.sh and the installer need them.
+grub-arm64/*.deb
+# GRUB's own kernel.img must survive the *.img rule above.
+!grub-arm64/extracted/usr/lib/grub/arm64-efi/*.img
+
+# The CMake build tree for the AudioReach topology. Everything is ignored except
+# the built topology binary
+build-topology/*
+!build-topology/qcom
+build-topology/qcom/*
+!build-topology/qcom/x1e80100
+build-topology/qcom/x1e80100/*
+!build-topology/qcom/x1e80100/*.bin
+
+# --- Editor / OS noise -------------------------------------------------------
+*~
+*.swp
+.DS_Store

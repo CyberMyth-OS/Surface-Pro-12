@@ -1,0 +1,6 @@
+grub-efi-arm64-bin: unstripped-binary-or-object **.mod*
+grub-efi-arm64-bin: statically-linked-binary *usr/lib/grub/arm64-efi/kernel.img*
+grub-efi-arm64-bin: unstripped-binary-or-object *usr/lib/grub/arm64-efi/kernel.img*
+grub-efi-arm64-bin: unstripped-binary-or-object **.mod*
+grub-efi-arm64-bin: statically-linked-binary *usr/lib/grub/arm64-efi/kernel.img*
+grub-efi-arm64-bin: unstripped-binary-or-object *usr/lib/grub/arm64-efi/kernel.img*

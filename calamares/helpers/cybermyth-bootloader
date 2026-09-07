@@ -1,0 +1,284 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Toshith Yadav
+#
+# Writes the CyberMyth OS bootloader and creates its EFI boot entry.
+# Run by Calamares as shellprocess@bootloader, INSIDE the target chroot.
+#
+# WINDOWS SAFETY: the only thing written to the EFI System Partition is
+# /EFI/cybermyth/BOOTAA64.EFI. /EFI/Microsoft (Windows Boot Manager) and
+# /EFI/BOOT are never read, moved or overwritten. Creating an EFI boot entry
+# writes firmware NVRAM variables only.
+
+# No -e: every failure is reported explicitly. A bare "exit 1" with nothing on
+# stdout is useless in Calamares, which does not surface stderr from a
+# shellprocess job -- so die() prints to STDOUT.
+set -u
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'ERROR: %s\n' "$*"; exit 1; }
+
+say "=== cybermyth-bootloader ==="
+say "-- mounts (as seen inside the chroot) --"
+grep -E " / | /boot/efi " /proc/mounts 2>/dev/null | sed 's/^/   /' || say "   (none)"
+say "-- /etc/fstab --"
+sed 's/^/   /' /etc/fstab 2>/dev/null || say "   (missing)"
+say "-- /lib/modules --"
+ls /lib/modules 2>/dev/null | sed 's/^/   /' || say "   (missing)"
+
+# ---------------------------------------------------------------- inputs
+KREL=$(ls /lib/modules 2>/dev/null | head -1)
+[ -n "$KREL" ] || die "no kernel found in the installed system (/lib/modules is empty)"
+
+# This script runs INSIDE the target chroot, so /proc/mounts renders every
+# path relative to our root: the target filesystem is "/" and its ESP is
+# "/boot/efi". There is no /tmp/calamares-root-* prefix to match on -- that is
+# only visible to a process outside the chroot, which is why Debian's own
+# calamares helpers (dontChroot: true) grep for "calamares" and this one
+# must not.
+
+ROOT_UUID=$(awk '$2 == "/" { print $1 }' /etc/fstab 2>/dev/null | sed -n 's/^UUID=//p' | head -1)
+if [ -z "$ROOT_UUID" ]; then
+    ROOT_DEV=$(awk '$2 == "/" { print $1 }' /proc/mounts | tail -1)
+    say "fstab had no UUID= root entry; falling back to blkid on $ROOT_DEV"
+    ROOT_UUID=$(blkid -s UUID -o value "$ROOT_DEV" 2>/dev/null)
+fi
+[ -n "$ROOT_UUID" ] || die "could not determine the root filesystem UUID"
+
+ESP_DEV=$(awk '$2 == "/boot/efi" { print $1 }' /proc/mounts | tail -1)
+[ -n "$ESP_DEV" ] || die "no EFI System Partition is mounted at /boot/efi -- assign an ESP to mount point /boot/efi on the partitioning page"
+ESP_DEV=$(readlink -f "$ESP_DEV")
+
+say "kernel:    $KREL"
+say "root UUID: $ROOT_UUID"
+say "ESP:       $ESP_DEV"
+
+# ------------------------------------------------- checks before writing
+[ -f "/boot/vmlinuz-$KREL" ]    || die "missing /boot/vmlinuz-$KREL in the installed system"
+[ -f "/boot/initrd.img-$KREL" ] || die "missing /boot/initrd.img-$KREL in the installed system"
+[ -f "/boot/dtb-$KREL" ]        || die "missing /boot/dtb-$KREL in the installed system"
+
+command -v grub-mkstandalone >/dev/null 2>&1 \
+    || die "grub-mkstandalone is missing from the installed system (grub-common)"
+[ -d /usr/lib/grub/arm64-efi ] \
+    || die "ARM64 GRUB modules are missing (/usr/lib/grub/arm64-efi, grub-efi-arm64-bin).
+Nothing has been written to the EFI partition."
+
+# The kernel, initramfs and DTB stay on the root partition and GRUB reads them
+# with its ext2 driver. Only the ~14 MB loader goes on the ESP -- 10 MB of GRUB
+# plus the embedded unicode font and menu background: a typical OEM ESP is
+# 260 MB and already holds Windows, so an 87 MB kernel plus a 90 MB initramfs
+# simply does not fit.
+ESP_FREE_KB=$(df -Pk /boot/efi | awk 'NR==2 { print $4 }')
+if [ "${ESP_FREE_KB:-0}" -lt 20480 ]; then
+    df -h /boot/efi
+    die "not enough free space on the EFI partition (need ~20 MB, have ${ESP_FREE_KB} KB)"
+fi
+say "ESP free:  $(( ESP_FREE_KB / 1024 )) MB"
+
+[ -d /boot/efi/cybermyth ] && rm -rf /boot/efi/cybermyth
+
+# ------------------------------------------------------------- bootloader
+mkdir -p /boot/efi/EFI/cybermyth
+
+CM_TITLE="CyberMyth OS"
+[ -r /etc/os-release ] && CM_TITLE=$(. /etc/os-release; printf '%s' "${PRETTY_NAME:-CyberMyth OS}")
+
+# The menu is drawn with gfxterm so it can carry the CyberMyth background and
+# palette, but "terminal_output console" runs INSIDE the menu entry, right
+# before "linux", to hand the panel back to the firmware before the kernel
+# starts. Without that the screen goes black after GRUB: the kernel inherits
+# whatever GOP mode gfxterm left set and does not recover from it on this
+# panel. gfxpayload is not an option -- x86-only, absent from arm64 linux.mod.
+#
+# The graphical bits need a font and a background; if either is missing the
+# menu degrades to the plain console rather than failing the install, since a
+# loadfont against a missing file leaves gfxterm unusable.
+GRUB_FONT=/usr/share/grub/unicode.pf2
+GRUB_BG=/usr/share/backgrounds/cybermyth-grub.png
+GFX_CFG=""
+EMBED_FONT=""
+EMBED_BG=""
+GFX_MODULES=""
+if [ -f "$GRUB_FONT" ] && [ -f "$GRUB_BG" ]; then
+    GFX_CFG=yes
+    EMBED_FONT="boot/grub/fonts/unicode.pf2=$GRUB_FONT"
+    EMBED_BG="boot/grub/cybermyth-bg.png=$GRUB_BG"
+    GFX_MODULES="all_video gfxterm png"
+    say "menu:      graphical (font and background found)"
+else
+    say "menu:      plain console -- missing $GRUB_FONT or $GRUB_BG"
+fi
+
+LOADER_CFG=$(mktemp)
+{
+cat <<CFG
+insmod part_gpt
+insmod ext2
+insmod fat
+insmod search
+insmod search_fs_uuid
+insmod search_fs_file
+insmod chain
+insmod efifwsetup
+
+CFG
+if [ -n "$GFX_CFG" ]; then
+cat <<CFG
+insmod all_video
+insmod gfxterm
+insmod png
+set gfxmode=auto
+terminal_output gfxterm
+loadfont \$prefix/fonts/unicode.pf2
+background_image \$prefix/cybermyth-bg.png
+CFG
+fi
+cat <<CFG
+set color_normal=cyan/black
+set color_highlight=black/cyan
+
+set default=0
+set timeout=10
+
+menuentry "$CM_TITLE" --class cybermyth {
+    terminal_output console
+    search --no-floppy --fs-uuid --set=root $ROOT_UUID
+    linux /boot/vmlinuz-$KREL root=UUID=$ROOT_UUID ro clk_ignore_unused pd_ignore_unused cma=128M efi=noruntime quiet splash console=tty0 stubble.dtb_override=true
+    initrd /boot/initrd.img-$KREL
+    devicetree /boot/dtb-$KREL
+}
+
+if search --no-floppy --file --set=cm_win /EFI/Microsoft/Boot/bootmgfw.efi; then
+    menuentry "Windows Boot Manager" --class windows {
+        terminal_output console
+        insmod chain
+        search --no-floppy --file --set=root /EFI/Microsoft/Boot/bootmgfw.efi
+        chainloader /EFI/Microsoft/Boot/bootmgfw.efi
+    }
+fi
+
+if [ "\$grub_platform" = "efi" ]; then
+    fwsetup --is-supported
+    if [ "\$?" = 0 ]; then
+        menuentry "UEFI Firmware Settings" --class uefi {
+            fwsetup
+        }
+    fi
+fi
+CFG
+} > "$LOADER_CFG"
+
+# The linux/initrd/devicetree lines above are byte-identical to the ones the
+# terminal installer used through CyberMyth 1.0. The menu wraps them; it does
+# not regenerate them. Neither the Windows nor the firmware entry is automatic
+# -- grub-mkconfig's 30_os-prober and 30_uefi-firmware produce those, and this
+# is a hand-written standalone config -- so both are written explicitly, and
+# both self-detect at boot so neither shows on a machine that lacks them.
+grub-mkstandalone --format=arm64-efi \
+    --modules="$GFX_MODULES part_gpt ext2 fat search search_fs_uuid search_fs_file linux chain efifwsetup normal echo test configfile" \
+    --output=/boot/efi/EFI/cybermyth/BOOTAA64.EFI \
+    "boot/grub/grub.cfg=$LOADER_CFG" $EMBED_FONT $EMBED_BG \
+    || die "could not build the bootloader (see the error above)"
+rm -f "$LOADER_CFG"
+sync
+
+[ -s /boot/efi/EFI/cybermyth/BOOTAA64.EFI ] \
+    || die "the bootloader was not written to the EFI partition (out of space?)"
+say "bootloader written: /EFI/cybermyth/BOOTAA64.EFI ($(stat -c %s /boot/efi/EFI/cybermyth/BOOTAA64.EFI) bytes)"
+
+# ------------------------------------------------------------ boot entry
+# Proven on hardware: this firmware honours a plain efibootmgr-created entry
+# with no Windows/BCDOBJECT optional data, so bcdedit is no longer required.
+# -c places the new entry first in BootOrder, which is what we want.
+ENTRY_LABEL="CyberMyth OS"
+LOADER_PATH='\EFI\cybermyth\BOOTAA64.EFI'
+ENTRY_OK=0
+
+if [ -d /sys/firmware/efi/efivars ] && command -v efibootmgr >/dev/null 2>&1; then
+    ESP_DISK="/dev/$(lsblk -no PKNAME "$ESP_DEV" 2>/dev/null | head -1)"
+    ESP_PART=$(lsblk -no PARTN "$ESP_DEV" 2>/dev/null | head -1)
+
+    if [ "$ESP_DISK" != "/dev/" ] && [ -n "$ESP_PART" ]; then
+        # Existing CyberMyth entries are listed but deliberately NOT deleted:
+        # one of them may be a working entry the owner relies on, and removing
+        # someone's only boot entry is not this script's call.
+        if efibootmgr | grep -qi 'cybermyth'; then
+            say "note: an existing CyberMyth boot entry was found and left alone:"
+            efibootmgr | grep -i 'cybermyth' | sed 's/^/      /'
+        fi
+        if efibootmgr -c -d "$ESP_DISK" -p "$ESP_PART" \
+                      -L "$ENTRY_LABEL" -l "$LOADER_PATH"; then
+            ENTRY_OK=1
+            say "EFI boot entry created on $ESP_DISK partition $ESP_PART"
+        else
+            say "WARNING: efibootmgr could not create the boot entry."
+        fi
+    else
+        say "WARNING: could not resolve the disk and partition number for $ESP_DEV."
+    fi
+else
+    say "WARNING: efivars is unavailable or efibootmgr is not installed."
+fi
+
+# ------------------------------------------------------- bcdedit fallback
+# If the firmware would not take the entry, fall back to the manual Windows
+# procedure rather than failing the install: the system is fully installed and
+# can still be booted from the CyberMyth USB in the meantime.
+if [ "$ENTRY_OK" -eq 0 ]; then
+    FALLBACK=/root/cybermyth-boot-entry.txt
+    cat > "$FALLBACK" <<'TXT'
+CyberMyth OS -- creating the boot entry from Windows
+====================================================
+
+The bootloader is installed at \EFI\cybermyth\BOOTAA64.EFI, but the installer
+could not register it with the firmware. Overwriting the removable-media
+fallback (\EFI\BOOT\BOOTAA64.EFI) would replace Windows Boot Manager, so that
+is deliberately not done.
+
+Boot into Windows and open Command Prompt as Administrator -- cmd, NOT
+PowerShell, which mangles the braces.
+
+  1. Suspend BitLocker for the next two boots, or changing the boot
+     configuration will send you to BitLocker recovery:
+
+       manage-bde -protectors -disable C: -rebootcount 2
+
+  2. Create the boot entry:
+
+       bcdedit /copy {bootmgr} /d "CyberMyth OS"
+
+     It prints a GUID such as {a1b2c3d4-...}. Use that exact string, braces
+     included, in both commands below.
+
+       bcdedit /set {GUID} path \EFI\cybermyth\BOOTAA64.EFI
+       bcdedit /set {fwbootmgr} displayorder {GUID} /addlast
+
+     Note the LEADING BACKSLASH on the path -- without it the firmware cannot
+     resolve the file and drops to its settings screen.
+
+  3. Check it before rebooting:
+
+       bcdedit /enum {GUID}
+
+     'path' must read \EFI\cybermyth\BOOTAA64.EFI
+
+To remove it again:  bcdedit /delete {GUID}
+
+Windows' own boot entry and \EFI\BOOT are left untouched by all of this.
+
+Until the entry exists you can boot this install by starting the CyberMyth USB
+(Volume Down + Power) -- its loader finds and boots the system on the internal
+disk.
+TXT
+    chmod 0644 "$FALLBACK"
+    HOME_DIR=$(awk -F: '$3 >= 1000 && $3 < 65534 { print $6; exit }' /etc/passwd)
+    if [ -n "${HOME_DIR:-}" ] && [ -d "$HOME_DIR" ]; then
+        mkdir -p "$HOME_DIR/Desktop"
+        cp "$FALLBACK" "$HOME_DIR/Desktop/cybermyth-boot-entry.txt"
+        chown -R --reference="$HOME_DIR" "$HOME_DIR/Desktop" 2>/dev/null || true
+    fi
+    say "Manual boot-entry instructions written to $FALLBACK"
+fi
+
+exit 0

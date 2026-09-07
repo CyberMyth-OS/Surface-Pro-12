@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install CyberMyth OS
+Comment=Install CyberMyth OS to a partition you have prepared
+Exec=tilix -t "Install CyberMyth OS" -e bash -c "sudo /usr/local/sbin/cybermyth-install; echo; echo 'Press Enter to close'; read"
+Icon=cybermyth
+Terminal=false
+Categories=System;
+Keywords=install;installer;cybermyth;

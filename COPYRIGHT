@@ -1,0 +1,154 @@
+CyberMyth OS build system
+Copyright (C) 2026 Toshith Yadav
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program.  If not, see <https://www.gnu.org/licenses/>.
+
+SPDX-License-Identifier: GPL-3.0-or-later
+
+The copyright above covers only the original work in this directory: the build
+scripts, the installer, the packaging, the branding artwork and the
+documentation. It does not extend to any third-party work listed below, whose
+copyright remains with its own authors.
+
+
+================================================================================
+FILES UNDER A DIFFERENT LICENCE
+================================================================================
+
+kernel/sp12-v7.2-rc7.patch                      GPL-2.0-only
+kernel/config-cybermyth-sp12                    GPL-2.0-only
+kernel/staged/configs/*                         GPL-2.0-only
+
+    These derive from Linux kernel source and are therefore covered by the
+    Linux kernel's licence, GPL-2.0-only. Copyright in the code they modify
+    remains with the Linux kernel authors.
+
+    The patch is not original work of this project. It is an aggregate of
+    Surface Pro 12 enablement patches whose authorship belongs to the people
+    credited under ATTRIBUTION below. It is included here under GPL-2.0-only,
+    the licence those patches carry.
+
+grub-arm64/extracted/usr/lib/grub/arm64-efi/*   GPL-3.0-or-later
+
+    GNU GRUB modules, copyright Free Software Foundation and GRUB
+    contributors, taken unmodified from the Debian package
+    grub-efi-arm64-bin.
+
+firmware/ath12k/WCN7850/hw2.0/*                 proprietary, redistributable
+
+    Qualcomm Atheros WCN7850 firmware (WLAN.HMT.1.1.c7-00108), taken UNMODIFIED
+    from upstream linux-firmware. Not licensed under the GPL. Full terms are in
+    firmware/ath12k/LICENSE.QualcommAtheros; upstream WHENCE records these files
+    as "Redistributable. See LICENSE.QualcommAtheros_ath10k".
+
+    That licence permits binary redistribution without modification, for use
+    solely in conjunction with a Qualcomm Atheros chipset, and REQUIRES that
+    redistributions reproduce the following notice and disclaimer:
+
+      Copyright (c) 2015-2017, Qualcomm Atheros, Inc.
+      All rights reserved.
+
+      DISCLAIMER. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+      CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING,
+      BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+      FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL
+      THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+      INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+      BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS
+      OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+      ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+      TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE
+      USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+    Neither the name of Qualcomm Atheros, Inc. nor its suppliers may be used to
+    endorse or promote products derived from this software. Reverse engineering,
+    decompilation and disassembly are not permitted. Do not modify these files.
+
+branding/Surface12in-HiFi.conf                  BSD-3-Clause
+branding/MICROSOFT-Surface-Pro-12in.conf        BSD-3-Clause
+branding/x1e80100.conf                          BSD-3-Clause
+
+    ALSA use-case manager configuration, copyright the ALSA project and
+    contributors, from alsa-project/alsa-ucm-conf.
+
+build-topology/qcom/x1e80100/*.bin              BSD-3-Clause
+
+    Built from linux-msm/audioreach-topology, copyright Qualcomm Innovation
+    Center, Inc. The binary is compiled output of BSD-3-Clause sources.
+
+
+================================================================================
+NOT REDISTRIBUTED BY THIS PROJECT
+================================================================================
+
+Qualcomm/Microsoft Surface Pro 12 platform firmware -- the ADSP, CDSP, GPU and
+sensor DSP binaries -- is deliberately NOT included in this repository. Those
+files are proprietary, carry no licence granting redistribution, and are
+fetched per-builder by firmware/fetch-surface-firmware.sh. Do not commit them
+here and do not redistribute them.
+
+The Debian base system, GNOME, the Linux kernel source and every package
+installed by apt at build time are not redistributed by this repository either.
+They are downloaded from Debian by the builder, under their own licences.
+
+
+================================================================================
+ATTRIBUTION
+================================================================================
+
+CyberMyth OS exists because of work done by others. In particular:
+
+  The Linux kernel
+      Copyright Linus Torvalds and thousands of contributors. GPL-2.0-only.
+      https://kernel.org
+
+  The Debian Project
+      CyberMyth OS is built on Debian and is a derivative of it. Debian is not
+      affiliated with this project and does not endorse it.
+      https://www.debian.org
+
+  Mias van Klei
+      Author of the Surface Pro 12 kernel patch series (Gentoo overlay) that
+      makes this hardware usable: the device tree, Surface Aggregator support,
+      the eDP panel entry, the RTC driver, GPIO and regulator corrections, and
+      the camera series. This is the substance of kernel/sp12-v7.2-rc7.patch.
+      https://github.com/miasvanklei/Gentoo-overlay
+
+  Harrison van der Byl
+      Surface Pro 12 hardware research and the firmware layout this project
+      depends on.
+      https://github.com/harrisonvanderbyl/surface-pro-12-inch-linux
+
+  The ALSA project, the GNOME Project, the GNU Project, Qualcomm's
+  linux-msm and linux-firmware maintainers, and the Debian Security Tools team.
+
+Where this project reproduces or builds on their work, copyright remains with
+them and their licences apply.
+
+
+================================================================================
+TRADEMARKS
+================================================================================
+
+  Debian is a registered trademark of Software in the Public Interest, Inc.
+  Linux is a registered trademark of Linus Torvalds.
+  Microsoft and Surface are trademarks of Microsoft Corporation.
+  Qualcomm, Snapdragon and Adreno are trademarks of Qualcomm Incorporated.
+  GNOME is a trademark of the GNOME Foundation.
+  Ubuntu and Canonical are trademarks of Canonical Ltd.
+
+These names are used only to identify the software and hardware involved.
+No trademark holder sponsors, endorses or is affiliated with CyberMyth OS.
+
+This file is a good-faith summary, not legal advice. If you redistribute builds
+commercially, review each component's terms yourself.

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install CyberMyth OS
+GenericName=System Installer
+Comment=Install CyberMyth OS to this device
+Exec=pkexec calamares
+Icon=cybermyth
+Terminal=false
+Categories=Qt;System;
+Keywords=installer;calamares;cybermyth;
+StartupNotify=true
+StartupWMClass=calamares
